@@ -1,0 +1,16 @@
+node_modules/
+uploads/
+output/
+*.log
+.DS_Store
+Thumbs.db
+
+# Tesseract trained data (downloaded at runtime)
+*.traineddata
+
+# Test files
+test_*.pdf
+test_*.xlsx
+result_*.pdf
+result_*.zip
+테스트_*.pdf

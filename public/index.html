@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PDF 도구</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <header>
+    <h1>PDF 도구</h1>
+    <p class="subtitle">PDF 파일을 분할, 병합, 추출, 회전, 재정렬하세요</p>
+  </header>
+
+  <main>
+    <!-- Step 1: 파일 업로드 -->
+    <section id="upload-section" class="section">
+      <div id="drop-zone" class="drop-zone">
+        <div class="drop-zone-content">
+          <svg class="drop-icon" viewBox="0 0 24 24" width="48" height="48">
+            <path fill="currentColor" d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20M12,12L16,16H13.5V19H10.5V16H8L12,12Z" transform="rotate(180,12,15.5)"/>
+          </svg>
+          <p>PDF 파일을 여기에 드래그하거나</p>
+          <button id="file-select-btn" class="btn btn-primary">파일 선택</button>
+          <input type="file" id="file-input" accept=".pdf" multiple hidden>
+          <p class="hint">파일 크기 제한 없음, 여러 파일 선택 가능</p>
+        </div>
+      </div>
+
+      <!-- 업로드된 파일 목록 -->
+      <div id="uploaded-files" class="file-list" style="display:none;">
+        <h3>업로드된 파일</h3>
+        <ul id="file-list-ul"></ul>
+      </div>
+    </section>
+
+    <!-- Step 2: 작업 선택 -->
+    <section id="action-section" class="section" style="display:none;">
+      <h2>작업 선택</h2>
+      <div class="action-grid">
+        <button class="action-card" data-action="split">
+          <div class="action-icon">&#x2702;</div>
+          <h3>분할</h3>
+          <p>각 페이지를 개별 PDF로</p>
+        </button>
+        <button class="action-card" data-action="merge">
+          <div class="action-icon">&#x1F4CE;</div>
+          <h3>병합</h3>
+          <p>여러 PDF를 하나로</p>
+        </button>
+        <button class="action-card" data-action="extract">
+          <div class="action-icon">&#x1F4C4;</div>
+          <h3>추출</h3>
+          <p>원하는 페이지만 추출</p>
+        </button>
+        <button class="action-card" data-action="rotate">
+          <div class="action-icon">&#x21BB;</div>
+          <h3>회전</h3>
+          <p>페이지 회전</p>
+        </button>
+        <button class="action-card" data-action="reorder">
+          <div class="action-icon">&#x2195;</div>
+          <h3>재정렬</h3>
+          <p>페이지 순서 변경</p>
+        </button>
+        <button class="action-card" data-action="ocr-extract">
+          <div class="action-icon">&#x1F50D;</div>
+          <h3>OCR 추출</h3>
+          <p>텍스트 조건으로 페이지 추출</p>
+        </button>
+        <button class="action-card" data-action="excel-extract">
+          <div class="action-icon">&#x1F4CA;</div>
+          <h3>Excel 조건 추출</h3>
+          <p>Excel 행 기준으로 OCR 추출</p>
+        </button>
+      </div>
+    </section>
+
+    <!-- Step 3: 워크스페이스 -->
+    <section id="workspace-section" class="section" style="display:none;">
+      <div class="workspace-header">
+        <button id="back-btn" class="btn btn-secondary">&larr; 뒤로</button>
+        <h2 id="workspace-title"></h2>
+      </div>
+
+      <!-- 페이지 썸네일 영역 -->
+      <div id="page-thumbnails" class="thumbnails-grid"></div>
+
+      <!-- 작업별 컨트롤 -->
+      <div id="action-controls" class="action-controls"></div>
+
+      <!-- OCR 추출 컨트롤 -->
+      <div id="ocr-controls" class="ocr-controls" style="display:none;">
+        <div class="ocr-form">
+          <div class="ocr-form-row">
+            <div class="ocr-form-group ocr-form-group-wide">
+              <label for="ocr-keyword">검색 키워드 (쉼표로 다중 키워드 입력):</label>
+              <input type="text" id="ocr-keyword" placeholder="예: 청구서, invoice, 2024-01">
+            </div>
+          </div>
+
+          <div class="ocr-form-row">
+            <div class="ocr-form-group">
+              <label for="ocr-match-mode">매칭 방식:</label>
+              <select id="ocr-match-mode">
+                <option value="include">포함하는 페이지 추출</option>
+                <option value="exclude">포함하지 않는 페이지 추출</option>
+              </select>
+            </div>
+            <div class="ocr-form-group">
+              <label for="ocr-logic-mode">다중 키워드 조건:</label>
+              <select id="ocr-logic-mode">
+                <option value="or">OR (하나라도 포함)</option>
+                <option value="and">AND (모두 포함)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="ocr-form-row">
+            <div class="ocr-form-group">
+              <label for="ocr-lang">OCR 언어:</label>
+              <select id="ocr-lang">
+                <option value="kor+eng">한국어 + 영어</option>
+                <option value="eng">영어만</option>
+                <option value="kor">한국어만</option>
+                <option value="jpn+eng">일본어 + 영어</option>
+                <option value="chi_sim+eng">중국어(간체) + 영어</option>
+                <option value="kor+eng+jpn">한국어 + 영어 + 일본어</option>
+              </select>
+            </div>
+            <div class="ocr-form-group">
+              <label class="ocr-checkbox-label">
+                <input type="checkbox" id="ocr-use-regex"> 정규식 사용
+              </label>
+              <label class="ocr-checkbox-label">
+                <input type="checkbox" id="ocr-case-sensitive"> 대소문자 구분
+              </label>
+            </div>
+          </div>
+
+          <button id="ocr-extract-btn" class="btn btn-primary btn-large">OCR 추출 실행</button>
+        </div>
+
+        <div id="ocr-status" class="ocr-status" style="display:none;"></div>
+
+        <!-- OCR 결과 상세 -->
+        <div id="ocr-results-detail" style="display:none;">
+          <h3>페이지별 OCR 결과</h3>
+          <div id="ocr-results-list" class="ocr-results-list"></div>
+        </div>
+      </div>
+
+      <!-- Excel 조건부 추출 컨트롤 (개선된 4단계 워크플로우) -->
+      <div id="excel-controls" class="ocr-controls" style="display:none;">
+        <!-- 단계 표시 -->
+        <div class="step-indicators">
+          <div class="step-indicator active" data-step="A"><span class="step-num">A</span> Excel 업로드</div>
+          <div class="step-indicator" data-step="B"><span class="step-num">B</span> OCR 영역 선택</div>
+          <div class="step-indicator" data-step="C"><span class="step-num">C</span> 샘플 미리보기</div>
+          <div class="step-indicator" data-step="D"><span class="step-num">D</span> 전체 추출</div>
+        </div>
+
+        <!-- Step A: Excel 업로드 + 테이블 미리보기 -->
+        <div id="excel-step-a" class="excel-step">
+          <h3 class="step-title">Step A: Excel 업로드 + 컬럼 역할 지정</h3>
+          <div id="excel-drop-zone" class="drop-zone drop-zone-small">
+            <div class="drop-zone-content">
+              <p>Excel 파일을 여기에 드래그하거나</p>
+              <button type="button" id="excel-select-btn" class="btn btn-secondary">Excel 파일 선택</button>
+              <input type="file" id="excel-file-input" accept=".xlsx,.xls" hidden>
+              <p class="hint">.xlsx, .xls 파일</p>
+            </div>
+          </div>
+
+          <!-- Excel 테이블 미리보기 + 컬럼 클릭 역할 지정 -->
+          <div id="excel-table-container" style="display:none;">
+            <p class="hint" style="margin-bottom:0.5rem;">컬럼 헤더를 클릭하여 역할을 지정하세요:</p>
+            <div id="excel-role-summary" class="role-summary" style="display:none;"></div>
+            <div id="excel-interactive-table" class="excel-preview excel-table-interactive"></div>
+
+            <div class="ocr-form-row" style="margin-top:1rem;">
+              <div class="ocr-form-group">
+                <label for="excel-default-count">기본 추출 페이지 수:</label>
+                <input type="number" id="excel-default-count" value="1" min="1" max="100">
+              </div>
+              <div class="ocr-form-group">
+                <label for="excel-lang">OCR 언어:</label>
+                <select id="excel-lang">
+                  <option value="kor+eng">한국어 + 영어</option>
+                  <option value="eng">영어만</option>
+                  <option value="kor">한국어만</option>
+                  <option value="jpn+eng">일본어 + 영어</option>
+                  <option value="chi_sim+eng">중국어(간체) + 영어</option>
+                </select>
+              </div>
+              <div class="ocr-form-group">
+                <label for="excel-output-mode">출력 방식:</label>
+                <select id="excel-output-mode">
+                  <option value="zip">행별 개별 PDF (zip)</option>
+                  <option value="single">하나의 PDF로 합치기</option>
+                </select>
+              </div>
+            </div>
+
+            <div style="text-align:center; margin-top:1rem;">
+              <button id="excel-step-a-next" class="btn btn-primary">다음: OCR 영역 선택 &rarr;</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step B: PDF OCR 영역 선택 -->
+        <div id="excel-step-b" class="excel-step" style="display:none;">
+          <h3 class="step-title">Step B: PDF OCR 영역 선택</h3>
+          <p class="hint" style="margin-bottom:0.5rem;">마우스 드래그로 OCR할 사각형 영역을 선택하세요. 전체 페이지를 OCR하려면 영역을 선택하지 않아도 됩니다.</p>
+
+          <div id="pdf-large-preview" class="large-preview-container"></div>
+
+          <div id="region-info" class="region-info" style="display:none;">
+            <span id="region-coords"></span>
+            <button id="ocr-test-btn" class="btn btn-secondary">이 영역 OCR 테스트</button>
+            <button id="region-clear-btn" class="btn btn-secondary">영역 초기화</button>
+          </div>
+
+          <div id="ocr-test-result" style="display:none;">
+            <h4>OCR 테스트 결과</h4>
+            <div id="ocr-test-text" class="ocr-result-preview" style="max-height:120px;"></div>
+            <p id="ocr-test-confidence" class="hint"></p>
+          </div>
+
+          <div style="text-align:center; margin-top:1rem; display:flex; gap:0.5rem; justify-content:center;">
+            <button id="excel-step-b-prev" class="btn btn-secondary">&larr; 이전</button>
+            <button id="excel-step-b-next" class="btn btn-primary">다음: 샘플 미리보기 &rarr;</button>
+          </div>
+        </div>
+
+        <!-- Step C: 샘플 미리보기 -->
+        <div id="excel-step-c" class="excel-step" style="display:none;">
+          <h3 class="step-title">Step C: 샘플 미리보기</h3>
+
+          <div class="ocr-form-row" style="margin-bottom:1rem;">
+            <div class="ocr-form-group" style="flex:0;">
+              <label for="excel-sample-pages">샘플 페이지 수:</label>
+              <input type="number" id="excel-sample-pages" value="3" min="1" max="20" style="width:80px;">
+            </div>
+            <div style="display:flex;align-items:flex-end;">
+              <button id="excel-preview-btn" class="btn btn-primary">샘플 미리보기 실행</button>
+            </div>
+          </div>
+
+          <!-- 샘플 미리보기 결과 -->
+          <div id="excel-preview-result" style="display:none;">
+            <div id="excel-preview-summary" class="preview-summary"></div>
+
+            <!-- 나란히 비교 테이블 -->
+            <div class="preview-section">
+              <h4>나란히 비교</h4>
+              <div id="excel-comparison-table" class="comparison-table"></div>
+            </div>
+
+            <div class="preview-section">
+              <h4>Excel 데이터 미리보기</h4>
+              <div id="excel-data-preview" class="excel-preview"></div>
+            </div>
+
+            <div class="preview-section">
+              <h4>샘플 OCR 결과</h4>
+              <div id="excel-ocr-preview" class="ocr-results-list"></div>
+            </div>
+
+            <div class="preview-section">
+              <h4>샘플 매칭 결과</h4>
+              <div id="excel-match-preview" class="ocr-results-list"></div>
+            </div>
+          </div>
+
+          <div style="text-align:center; margin-top:1rem; display:flex; gap:0.5rem; justify-content:center;">
+            <button id="excel-step-c-prev" class="btn btn-secondary">&larr; 이전</button>
+            <button id="excel-step-c-next" class="btn btn-primary">다음: 전체 추출 &rarr;</button>
+          </div>
+        </div>
+
+        <!-- Step D: 확인 후 실행 -->
+        <div id="excel-step-d" class="excel-step" style="display:none;">
+          <h3 class="step-title">Step D: 확인 후 전체 추출</h3>
+
+          <div id="excel-final-summary" class="preview-summary"></div>
+
+          <div class="preview-confirm-bar">
+            <p id="preview-confirm-msg"></p>
+            <button id="excel-confirm-btn" class="btn btn-primary btn-large">확인 - 전체 추출 실행</button>
+            <button id="excel-cancel-btn" class="btn btn-secondary">&larr; 이전 단계로</button>
+          </div>
+        </div>
+
+        <div id="excel-status" class="ocr-status" style="display:none;"></div>
+
+        <div id="excel-results-detail" style="display:none;">
+          <h3>행별 매칭 결과</h3>
+          <div id="excel-results-list" class="ocr-results-list"></div>
+        </div>
+      </div>
+
+      <!-- 실행 버튼 -->
+      <div class="execute-bar">
+        <button id="execute-btn" class="btn btn-primary btn-large">실행</button>
+      </div>
+    </section>
+
+    <!-- 로딩 오버레이 -->
+    <div id="loading-overlay" class="loading-overlay" style="display:none;">
+      <div class="spinner"></div>
+      <p id="loading-text">처리 중...</p>
+      <div id="progress-container" class="progress-container" style="display:none;">
+        <div class="progress-bar">
+          <div id="progress-fill" class="progress-fill" style="width:0%"></div>
+        </div>
+        <p id="progress-text" class="progress-text">0%</p>
+      </div>
+    </div>
+
+    <!-- 결과 -->
+    <section id="result-section" class="section" style="display:none;">
+      <h2>완료!</h2>
+      <p id="result-message"></p>
+      <a id="download-link" class="btn btn-primary btn-large" download>다운로드</a>
+      <button id="reset-btn" class="btn btn-secondary">처음으로</button>
+    </section>
+  </main>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.9.155/pdf.min.mjs" type="module"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/pdf-preview.js"></script>
+  <script src="/js/drag-drop.js"></script>
+  <script src="/js/app.js"></script>
+  <script>
+    window.addEventListener('error', (e) => {
+      console.error('[Global Error]', e.message, e.filename, e.lineno);
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      console.error('[Unhandled Promise]', e.reason);
+    });
+  </script>
+</body>
+</html>
