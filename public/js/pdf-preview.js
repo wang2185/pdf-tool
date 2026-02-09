@@ -5,6 +5,19 @@ const PdfPreview = (() => {
   let pdfjsLib = null;
   let initialized = false;
 
+  // 페이지네이션 상태
+  const PAGE_SIZE = 20;
+  let _thumbPdf = null;
+  let _thumbTotalPages = 0;
+  let _thumbContainer = null;
+  let _thumbOptions = {};
+  let _thumbCurrentStart = 1;
+  let _thumbUrl = null;
+  let _thumbNavEl = null;
+
+  // 전체 선택 상태 관리 (extract 모드용)
+  const _selectionState = new Map(); // pageNum → boolean
+
   async function init() {
     if (initialized) return;
 
@@ -22,7 +35,7 @@ const PdfPreview = (() => {
   }
 
   /**
-   * PDF 파일의 모든 페이지를 썸네일로 렌더링
+   * PDF 파일의 페이지를 썸네일로 렌더링 (페이지네이션 지원)
    * @param {string} url - PDF 파일 URL
    * @param {HTMLElement} container - 썸네일을 넣을 컨테이너
    * @param {object} options - { selectable, rotatable, draggable }
@@ -32,13 +45,85 @@ const PdfPreview = (() => {
     await init();
 
     const loadingTask = pdfjsLib.getDocument(url);
-    const pdf = await loadingTask.promise;
-    const numPages = pdf.numPages;
+    _thumbPdf = await loadingTask.promise;
+    _thumbTotalPages = _thumbPdf.numPages;
+    _thumbOptions = options;
+    _thumbContainer = container;
+    _thumbUrl = url;
+    _thumbCurrentStart = 1;
+
+    // 선택 상태 초기화 (extract 모드: 기본 전체 선택)
+    _selectionState.clear();
+    if (options.selectable) {
+      for (let i = 1; i <= _thumbTotalPages; i++) {
+        _selectionState.set(i, true);
+      }
+    }
 
     container.innerHTML = '';
 
-    for (let i = 1; i <= numPages; i++) {
-      const page = await pdf.getPage(i);
+    // 기존 네비게이션 바 제거
+    if (_thumbNavEl && _thumbNavEl.parentElement) {
+      _thumbNavEl.parentElement.removeChild(_thumbNavEl);
+    }
+    _thumbNavEl = null;
+
+    // 페이지가 PAGE_SIZE 초과 시 네비게이션 바 생성
+    if (_thumbTotalPages > PAGE_SIZE) {
+      _thumbNavEl = createThumbNav();
+      container.parentElement.insertBefore(_thumbNavEl, container);
+    }
+
+    // 첫 페이지 범위 렌더링
+    await renderPageRange(1);
+
+    return _thumbTotalPages;
+  }
+
+  /**
+   * 네비게이션 바 생성
+   */
+  function createThumbNav() {
+    const nav = document.createElement('div');
+    nav.className = 'thumb-nav';
+    nav.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:0.75rem;padding:0.75rem;margin-bottom:0.5rem;background:var(--bg-secondary,#f1f5f9);border-radius:8px;';
+
+    nav.innerHTML = `
+      <button class="btn btn-secondary thumb-nav-prev" style="padding:0.4rem 0.8rem;">&larr; 이전</button>
+      <span class="thumb-nav-info" style="font-size:0.9rem;color:var(--text-secondary,#64748b);min-width:120px;text-align:center;"></span>
+      <button class="btn btn-secondary thumb-nav-next" style="padding:0.4rem 0.8rem;">다음 &rarr;</button>
+    `;
+
+    nav.querySelector('.thumb-nav-prev').addEventListener('click', () => {
+      if (_thumbCurrentStart > 1) {
+        const newStart = Math.max(1, _thumbCurrentStart - PAGE_SIZE);
+        renderPageRange(newStart);
+      }
+    });
+
+    nav.querySelector('.thumb-nav-next').addEventListener('click', () => {
+      if (_thumbCurrentStart + PAGE_SIZE <= _thumbTotalPages) {
+        renderPageRange(_thumbCurrentStart + PAGE_SIZE);
+      }
+    });
+
+    return nav;
+  }
+
+  /**
+   * 지정 범위의 페이지 렌더링
+   */
+  async function renderPageRange(startPage) {
+    // 현재 보이는 페이지의 선택 상태 저장 (extract 모드)
+    saveCurrentSelections();
+
+    _thumbCurrentStart = startPage;
+    _thumbContainer.innerHTML = '';
+
+    const endPage = Math.min(startPage + PAGE_SIZE - 1, _thumbTotalPages);
+
+    for (let i = startPage; i <= endPage; i++) {
+      const page = await _thumbPdf.getPage(i);
       const viewport = page.getViewport({ scale: 0.5 });
 
       const card = document.createElement('div');
@@ -55,22 +140,27 @@ const PdfPreview = (() => {
       card.appendChild(canvas);
 
       // 체크박스 (extract 모드)
-      if (options.selectable) {
+      if (_thumbOptions.selectable) {
         const cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.className = 'thumb-checkbox';
-        cb.checked = true;
         cb.dataset.pageNum = i;
-        card.appendChild(cb);
-        card.classList.add('selected');
+
+        // 저장된 선택 상태 복원
+        const isSelected = _selectionState.get(i) !== false;
+        cb.checked = isSelected;
+        if (isSelected) card.classList.add('selected');
 
         cb.addEventListener('change', () => {
           card.classList.toggle('selected', cb.checked);
+          _selectionState.set(i, cb.checked);
         });
+
+        card.appendChild(cb);
       }
 
       // 회전 버튼 (rotate 모드)
-      if (options.rotatable) {
+      if (_thumbOptions.rotatable) {
         const rotBtn = document.createElement('button');
         rotBtn.className = 'thumb-rotate-btn';
         rotBtn.textContent = '\u21BB';
@@ -90,19 +180,63 @@ const PdfPreview = (() => {
       }
 
       // 드래그 가능 (reorder 모드)
-      if (options.draggable) {
+      if (_thumbOptions.draggable) {
         card.setAttribute('draggable', 'true');
       }
 
       const label = document.createElement('div');
       label.className = 'thumb-label';
-      label.textContent = `${i} / ${numPages}`;
+      label.textContent = `${i} / ${_thumbTotalPages}`;
       card.appendChild(label);
 
-      container.appendChild(card);
+      _thumbContainer.appendChild(card);
     }
 
-    return numPages;
+    // 네비게이션 업데이트
+    updateThumbNav(startPage, endPage);
+  }
+
+  /**
+   * 현재 보이는 체크박스의 선택 상태를 Map에 저장
+   */
+  function saveCurrentSelections() {
+    if (!_thumbOptions.selectable || !_thumbContainer) return;
+    const checkboxes = _thumbContainer.querySelectorAll('.thumb-checkbox');
+    checkboxes.forEach(cb => {
+      const pageNum = parseInt(cb.dataset.pageNum);
+      _selectionState.set(pageNum, cb.checked);
+    });
+  }
+
+  /**
+   * 네비게이션 정보 업데이트
+   */
+  function updateThumbNav(startPage, endPage) {
+    if (!_thumbNavEl) return;
+
+    const info = _thumbNavEl.querySelector('.thumb-nav-info');
+    info.textContent = `${startPage}-${endPage} / ${_thumbTotalPages}`;
+
+    const prevBtn = _thumbNavEl.querySelector('.thumb-nav-prev');
+    const nextBtn = _thumbNavEl.querySelector('.thumb-nav-next');
+    prevBtn.disabled = startPage <= 1;
+    nextBtn.disabled = endPage >= _thumbTotalPages;
+  }
+
+  /**
+   * 모든 페이지의 선택 상태 반환 (extract 모드용)
+   * 현재 DOM에 보이는 것 + 저장된 상태 결합
+   * @returns {number[]} 선택된 페이지 번호 배열 (1-indexed)
+   */
+  function getSelectedPages() {
+    // 현재 보이는 상태를 먼저 저장
+    saveCurrentSelections();
+
+    const selected = [];
+    for (const [pageNum, isSelected] of _selectionState) {
+      if (isSelected) selected.push(pageNum);
+    }
+    return selected.sort((a, b) => a - b);
   }
 
   // === 대형 미리보기 + 영역 선택 ===
@@ -350,5 +484,31 @@ const PdfPreview = (() => {
     _overlay = null;
   }
 
-  return { renderThumbnails, init, renderLargePreview, getSelectedRegion, getCurrentPage, resetLargePreview };
+  /**
+   * 썸네일 상태 리셋
+   */
+  function resetThumbnails() {
+    _thumbPdf = null;
+    _thumbTotalPages = 0;
+    _thumbContainer = null;
+    _thumbOptions = {};
+    _thumbCurrentStart = 1;
+    _thumbUrl = null;
+    _selectionState.clear();
+    if (_thumbNavEl && _thumbNavEl.parentElement) {
+      _thumbNavEl.parentElement.removeChild(_thumbNavEl);
+    }
+    _thumbNavEl = null;
+  }
+
+  return {
+    renderThumbnails,
+    init,
+    renderLargePreview,
+    getSelectedRegion,
+    getCurrentPage,
+    resetLargePreview,
+    getSelectedPages,
+    resetThumbnails
+  };
 })();

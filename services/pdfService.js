@@ -7,11 +7,12 @@ const { v4: uuidv4 } = require('uuid');
 const outputDir = path.join(__dirname, '..', 'output');
 
 /**
- * Split: 각 페이지를 개별 PDF로 분할 → zip
+ * Split: 페이지를 개별 또는 그룹 PDF로 분할 → zip
  * @param {string} filePath - 원본 PDF 경로
+ * @param {number} groupSize - 그룹 크기 (기본 1 = 페이지당 1파일)
  * @returns {Promise<{outputId: string, filename: string}>}
  */
-async function split(filePath) {
+async function split(filePath, groupSize = 1) {
   const pdfBytes = fs.readFileSync(filePath);
   const srcDoc = await PDFDocument.load(pdfBytes);
   const pageCount = srcDoc.getPageCount();
@@ -31,12 +32,20 @@ async function split(filePath) {
     archive.pipe(output);
 
     (async () => {
-      for (let i = 0; i < pageCount; i++) {
+      for (let start = 0; start < pageCount; start += groupSize) {
+        const end = Math.min(start + groupSize, pageCount);
         const newDoc = await PDFDocument.create();
-        const [copiedPage] = await newDoc.copyPages(srcDoc, [i]);
-        newDoc.addPage(copiedPage);
+        const indices = [];
+        for (let i = start; i < end; i++) indices.push(i);
+        const copiedPages = await newDoc.copyPages(srcDoc, indices);
+        copiedPages.forEach(page => newDoc.addPage(page));
         const newPdfBytes = await newDoc.save();
-        archive.append(Buffer.from(newPdfBytes), { name: `page_${i + 1}.pdf` });
+
+        if (groupSize === 1) {
+          archive.append(Buffer.from(newPdfBytes), { name: `page_${start + 1}.pdf` });
+        } else {
+          archive.append(Buffer.from(newPdfBytes), { name: `pages_${start + 1}-${end}.pdf` });
+        }
       }
       await archive.finalize();
     })().catch(reject);

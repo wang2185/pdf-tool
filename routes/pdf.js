@@ -70,7 +70,7 @@ router.get('/file/:fileId', (req, res) => {
 // POST /api/pdf/split
 router.post('/split', async (req, res) => {
   try {
-    const { fileId, useOcrFilename, lang, filenameMode, filenamePattern, filenameLineNumber } = req.body;
+    const { fileId, useOcrFilename, lang, filenameMode, filenamePattern, filenameLineNumber, groupSize } = req.body;
     const filePath = path.join(uploadsDir, fileId + '.pdf');
 
     if (!fs.existsSync(filePath)) {
@@ -86,7 +86,7 @@ router.post('/split', async (req, res) => {
         filenameLineNumber: parseInt(filenameLineNumber) || 1
       });
     } else {
-      result = await pdfService.split(filePath);
+      result = await pdfService.split(filePath, parseInt(groupSize) || 1);
     }
     res.json(result);
   } catch (err) {

@@ -188,8 +188,25 @@ document.addEventListener('DOMContentLoaded', () => {
       if (action === 'split') {
         actionControls.innerHTML = `
           <p style="text-align:center;color:var(--text-secondary);margin-bottom:1rem;">
-            총 ${state.pageCount}페이지가 각각 개별 PDF로 분할됩니다.</p>
+            총 ${state.pageCount}페이지가 분할됩니다.</p>
           <div class="ocr-controls" style="padding:1rem;">
+            <div class="ocr-form-row" style="margin-bottom:0.75rem;">
+              <div class="ocr-form-group">
+                <label for="split-group-size">그룹 크기 (페이지 수):</label>
+                <select id="split-group-size">
+                  <option value="1">1페이지 (기본)</option>
+                  <option value="2">2페이지씩</option>
+                  <option value="3">3페이지씩</option>
+                  <option value="5">5페이지씩</option>
+                  <option value="10">10페이지씩</option>
+                  <option value="custom">직접 입력</option>
+                </select>
+              </div>
+              <div class="ocr-form-group" id="split-custom-group-row" style="display:none;">
+                <label for="split-custom-group">페이지 수:</label>
+                <input type="number" id="split-custom-group" value="1" min="1" max="9999" style="width:80px;">
+              </div>
+            </div>
             <label class="ocr-checkbox-label" style="margin-bottom:0.75rem;">
               <input type="checkbox" id="split-ocr-filename"> OCR 텍스트로 파일명 생성
             </label>
@@ -228,9 +245,35 @@ document.addEventListener('DOMContentLoaded', () => {
             </div>
           </div>`;
 
-        // OCR 파일명 토글
+        // 그룹 크기 선택기
+        const groupSizeSelect = document.getElementById('split-group-size');
+        const customGroupRow = document.getElementById('split-custom-group-row');
         const ocrCheckbox = document.getElementById('split-ocr-filename');
         const ocrOptions = document.getElementById('split-ocr-options');
+
+        groupSizeSelect.addEventListener('change', () => {
+          customGroupRow.style.display = groupSizeSelect.value === 'custom' ? '' : 'none';
+          // OCR 파일명은 그룹 크기 1에서만 사용 가능
+          const isGroup = getGroupSize() > 1;
+          ocrCheckbox.disabled = isGroup;
+          if (isGroup) {
+            ocrCheckbox.checked = false;
+            ocrOptions.style.display = 'none';
+          }
+        });
+
+        function getGroupSize() {
+          if (groupSizeSelect.value === 'custom') {
+            return parseInt(document.getElementById('split-custom-group').value) || 1;
+          }
+          return parseInt(groupSizeSelect.value) || 1;
+        }
+
+        // split-group-size의 실제 값을 hidden이 아닌 select에서 읽을 수 있도록
+        // execute에서 사용할 때 custom 처리
+        groupSizeSelect.getGroupSize = getGroupSize;
+
+        // OCR 파일명 토글
         ocrCheckbox.addEventListener('change', () => {
           ocrOptions.style.display = ocrCheckbox.checked ? 'block' : 'none';
         });
@@ -1145,6 +1188,14 @@ document.addEventListener('DOMContentLoaded', () => {
               splitOptions.filenamePattern = document.getElementById('split-regex-pattern').value;
             }
           }
+          const groupSizeEl = document.getElementById('split-group-size');
+          if (groupSizeEl) {
+            if (groupSizeEl.value === 'custom') {
+              splitOptions.groupSize = parseInt(document.getElementById('split-custom-group')?.value) || 1;
+            } else {
+              splitOptions.groupSize = parseInt(groupSizeEl.value) || 1;
+            }
+          }
           result = await API.split(state.activeFileId, splitOptions);
 
           let splitMsg = '각 페이지가 개별 PDF로 분할되었습니다.';
@@ -1165,14 +1216,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         case 'extract': {
-          const checked = pageThumbnails.querySelectorAll('.thumb-checkbox:checked');
-          const pages = Array.from(checked).map(cb => parseInt(cb.dataset.pageNum));
+          const pages = PdfPreview.getSelectedPages();
           if (pages.length === 0) {
             alert('추출할 페이지를 선택해주세요.');
             hideLoading();
             return;
           }
-          pages.sort((a, b) => a - b);
           result = await API.extract(state.activeFileId, pages);
           showResult(result.outputId, result.filename, `${pages.length}페이지가 추출되었습니다.`);
           break;
@@ -1240,6 +1289,7 @@ document.addEventListener('DOMContentLoaded', () => {
     state.selectedRegion = null;
     state.lastPreview = null;
     PdfPreview.resetLargePreview();
+    PdfPreview.resetThumbnails();
   }
 
   resetBtn.addEventListener('click', () => {
@@ -1265,6 +1315,7 @@ document.addEventListener('DOMContentLoaded', () => {
     actionControls.innerHTML = '';
     fileListUl.innerHTML = '';
     PdfPreview.resetLargePreview();
+    PdfPreview.resetThumbnails();
   });
 
   // === 유틸 ===

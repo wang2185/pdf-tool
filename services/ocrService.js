@@ -4,6 +4,7 @@ const sharp = require('sharp');
 const fs = require('fs');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
+const { execFile } = require('child_process');
 
 const outputDir = path.join(__dirname, '..', 'output');
 
@@ -105,40 +106,62 @@ function patchCanvasContext(ctx) {
 }
 
 /**
- * PDF 페이지를 pdfjs-dist + node-canvas로 이미지 버퍼로 변환
- * pdfjs-dist 실패 시 pdf2pic으로 폴백
+ * PDF 페이지를 이미지 버퍼로 변환
+ * @param {string} pdfPath - PDF 파일 경로
+ * @param {number} pageNum - 페이지 번호 (1-indexed)
+ * @param {number} scale - 렌더링 스케일 (기본 2.0)
+ * @param {boolean} ocrMode - true이면 Ghostscript 300 DPI 우선 시도
  */
-async function renderPageToImage(pdfPath, pageNum, scale = 2.0) {
+async function renderPageToImage(pdfPath, pageNum, scale = 2.0, ocrMode = false) {
   // 캐시 확인
-  const cacheKey = `${pdfPath}:${pageNum}:${scale}`;
+  const cacheKey = `${pdfPath}:${pageNum}:${scale}:${ocrMode}`;
   if (_renderCache.has(cacheKey)) {
     return _renderCache.get(cacheKey);
   }
 
   let result;
 
+  // OCR 모드: Ghostscript 300 DPI 우선 시도
+  if (ocrMode) {
+    try {
+      result = await renderPageWithGhostscript(pdfPath, pageNum, 300);
+      console.log(`[renderPageToImage] GS 300 DPI 성공 (page ${pageNum})`);
+    } catch (gsErr) {
+      console.warn(`[renderPageToImage] GS 300 DPI 실패 (page ${pageNum}): ${gsErr.message}`);
+    }
+  }
+
   // 1차: pdfjs-dist + node-canvas
-  try {
-    result = await renderPageWithPdfjs(pdfPath, pageNum, scale);
-  } catch (pdfjsErr) {
-    console.warn(`pdfjs-dist 렌더링 실패 (page ${pageNum}): ${pdfjsErr.message}`);
+  if (!result) {
+    try {
+      result = await renderPageWithPdfjs(pdfPath, pageNum, scale);
+      console.log(`[renderPageToImage] pdfjs-dist 성공 (page ${pageNum})`);
+    } catch (pdfjsErr) {
+      console.warn(`[renderPageToImage] pdfjs-dist 실패 (page ${pageNum}): ${pdfjsErr.message}`);
+    }
   }
 
   // 2차: PDF에서 임베디드 이미지 직접 추출 (스캔본 PDF용)
   if (!result) {
     try {
       const buf = await extractEmbeddedImage(pdfPath, pageNum);
-      if (buf) result = buf;
+      if (buf) {
+        result = buf;
+        console.log(`[renderPageToImage] 임베디드 이미지 추출 성공 (page ${pageNum})`);
+      }
     } catch (extractErr) {
-      console.warn(`이미지 직접 추출 실패 (page ${pageNum}): ${extractErr.message}`);
+      console.warn(`[renderPageToImage] 임베디드 이미지 추출 실패 (page ${pageNum}): ${extractErr.message}`);
     }
   }
 
-  // 3차: pdf2pic (Ghostscript 필요)
+  // 3차: Ghostscript 직접 호출 (ocrMode가 아닐 때도 폴백으로 시도)
   if (!result) {
     try {
-      result = await renderPageWithPdf2pic(pdfPath, pageNum, scale);
-    } catch (pdf2picErr) {
+      const dpi = Math.round(72 * scale);
+      result = await renderPageWithGhostscript(pdfPath, pageNum, dpi);
+      console.log(`[renderPageToImage] GS 폴백 ${dpi} DPI 성공 (page ${pageNum})`);
+    } catch (gsErr) {
+      console.warn(`[renderPageToImage] GS 폴백 실패 (page ${pageNum}): ${gsErr.message}`);
       throw new Error(`PDF 페이지 렌더링 불가 (page ${pageNum}): 모든 방법 실패`);
     }
   }
@@ -513,26 +536,57 @@ async function extractEmbeddedImage(pdfPath, pageNum) {
 }
 
 /**
- * pdf2pic 폴백 렌더링 (Ghostscript 필요)
+ * Ghostscript 직접 호출로 PDF 페이지를 PNG로 렌더링
+ * @param {string} pdfPath - PDF 파일 경로
+ * @param {number} pageNum - 페이지 번호 (1-indexed)
+ * @param {number} dpi - 렌더링 DPI (기본 300)
+ * @returns {Promise<Buffer>} PNG 이미지 버퍼
  */
-async function renderPageWithPdf2pic(pdfPath, pageNum, scale) {
-  const { fromPath } = require('pdf2pic');
+async function renderPageWithGhostscript(pdfPath, pageNum, dpi = 300) {
+  const gsPath = 'C:/Program Files/gs/gs10.05.0/bin/gswin64c.exe';
+  const tmpFile = path.join(outputDir, `_gs_tmp_${Date.now()}_${pageNum}.png`);
 
-  const dpi = Math.round(72 * scale);
-  const converter = fromPath(pdfPath, {
-    density: dpi,
-    savePath: outputDir,
-    saveFilename: `_tmp_render_${Date.now()}`,
-    format: 'png'
+  // Windows 경로를 forward slash로 변환 (GS 호환)
+  const gsPdfPath = pdfPath.replace(/\\/g, '/');
+  const gsTmpFile = tmpFile.replace(/\\/g, '/');
+
+  // 파일 크기 기반 타임아웃 (최소 30초, 최대 180초)
+  const fileSize = fs.statSync(pdfPath).size;
+  const timeout = Math.max(30000, Math.min(Math.round(fileSize / 10000), 180000));
+
+  console.log(`[GS] 시작: page ${pageNum}, dpi ${dpi}, timeout ${timeout}ms, file ${gsPdfPath}`);
+
+  const args = [
+    '-dNOPAUSE',
+    '-dBATCH',
+    '-dSAFER',
+    '-sDEVICE=png16m',
+    `-r${dpi}`,
+    `-dFirstPage=${pageNum}`,
+    `-dLastPage=${pageNum}`,
+    `-sOutputFile=${gsTmpFile}`,
+    gsPdfPath
+  ];
+
+  return new Promise((resolve, reject) => {
+    execFile(gsPath, args, { timeout }, (error, stdout, stderr) => {
+      if (error) {
+        console.warn(`[GS] 실패 (page ${pageNum}): ${error.message}`);
+        // 임시 파일 정리 시도
+        try { fs.unlinkSync(tmpFile); } catch {}
+        return reject(new Error(`Ghostscript 실패: ${error.message}`));
+      }
+
+      try {
+        const buf = fs.readFileSync(tmpFile);
+        fs.unlinkSync(tmpFile);
+        console.log(`[GS] 성공: page ${pageNum}, ${buf.length} bytes`);
+        resolve(buf);
+      } catch (readErr) {
+        reject(new Error(`GS 출력 파일 읽기 실패: ${readErr.message}`));
+      }
+    });
   });
-
-  const result = await converter(pageNum, { responseType: 'buffer' });
-
-  if (!result || !result.buffer) {
-    throw new Error(`pdf2pic: page ${pageNum} 렌더링 실패`);
-  }
-
-  return result.buffer;
 }
 
 /**
@@ -575,6 +629,22 @@ async function getPageCount(filePath) {
 }
 
 /**
+ * OCR 전용 이미지 전처리 파이프라인
+ * grayscale → normalize → sharpen → extend(테두리 패딩)
+ * median/threshold 제거: 저품질 MRC 합성 이미지에서 텍스트 파괴 방지
+ * @param {Buffer} imageBuffer - 원본 이미지 버퍼
+ * @returns {Promise<Buffer>} 전처리된 이미지 버퍼
+ */
+async function preprocessForOCR(imageBuffer) {
+  return sharp(imageBuffer)
+    .grayscale()
+    .normalize()
+    .sharpen({ sigma: 1.0 })
+    .extend({ top: 10, bottom: 10, left: 10, right: 10, background: '#FFFFFF' })
+    .toBuffer();
+}
+
+/**
  * PDF의 모든 페이지를 OCR하여 텍스트 배열 반환
  * @param {string} filePath - PDF 파일 경로
  * @param {string} lang - 언어 ('kor+eng+jpn' 등)
@@ -585,20 +655,21 @@ async function ocrAllPages(filePath, lang = 'kor+eng') {
 
   const results = [];
 
-  // Tesseract 워커 생성 (재사용)
+  // Tesseract 워커 생성 (재사용) + 파라미터 튜닝
   const worker = await Tesseract.createWorker(lang);
+  await worker.setParameters({
+    tessedit_pageseg_mode: '3',       // AUTO - 전체 페이지 분석
+    user_defined_dpi: '300',
+    preserve_interword_spaces: '1',
+  });
 
   for (let i = 1; i <= pageCount; i++) {
     try {
-      // pdfjs-dist로 페이지를 이미지로 렌더링
-      let imageBuffer = await renderPageToImage(filePath, i, 2.0);
+      // pdfjs-dist로 페이지를 이미지로 렌더링 (OCR 모드: GS 300 DPI 우선)
+      let imageBuffer = await renderPageToImage(filePath, i, 2.0, true);
 
-      // sharp로 전처리 (OCR 정확도 향상)
-      imageBuffer = await sharp(imageBuffer)
-        .grayscale()
-        .normalize()
-        .sharpen()
-        .toBuffer();
+      // OCR 전용 전처리
+      imageBuffer = await preprocessForOCR(imageBuffer);
 
       // OCR 실행
       const { data } = await worker.recognize(imageBuffer);
@@ -980,7 +1051,7 @@ async function excelConditionalExtract(pdfPath, excelPath, options = {}) {
   const srcDoc = await PDFDocument.load(pdfBytes);
   const totalPages = srcDoc.getPageCount();
 
-  // 4. 각 조건에 대해 매칭 및 페이지 수집
+  // 4. 각 조건에 대해 매칭 및 페이지 수집 (fuzzy matching 적용)
   const extractionResults = [];
   const allExtractPages = new Set();
 
@@ -988,9 +1059,8 @@ async function excelConditionalExtract(pdfPath, excelPath, options = {}) {
     const matchedPages = [];
 
     for (const ocr of ocrResults) {
-      const text = ocr.text.toLowerCase();
-      const kw = cond.keyword.toLowerCase();
-      if (text.includes(kw)) {
+      const result = fuzzyMatch(ocr.text, cond.keyword);
+      if (result) {
         matchedPages.push(ocr.page);
       }
     }
@@ -1180,16 +1250,17 @@ async function excelSamplePreview(pdfPath, excelPath, options = {}) {
   // 3. 샘플 페이지만 OCR (첫 N페이지)
   const pagesToOcr = Math.min(samplePages, totalPdfPages);
   const worker = await Tesseract.createWorker(lang);
+  await worker.setParameters({
+    tessedit_pageseg_mode: '3',       // AUTO - 전체 페이지 분석
+    user_defined_dpi: '300',
+    preserve_interword_spaces: '1',
+  });
   const sampleOcrResults = [];
 
   for (let i = 1; i <= pagesToOcr; i++) {
     try {
-      let imageBuffer = await renderPageToImage(pdfPath, i, 2.0);
-      imageBuffer = await sharp(imageBuffer)
-        .grayscale()
-        .normalize()
-        .sharpen()
-        .toBuffer();
+      let imageBuffer = await renderPageToImage(pdfPath, i, 2.0, true);
+      imageBuffer = await preprocessForOCR(imageBuffer);
 
       const { data } = await worker.recognize(imageBuffer);
       sampleOcrResults.push({
@@ -1211,18 +1282,18 @@ async function excelSamplePreview(pdfPath, excelPath, options = {}) {
 
   await worker.terminate();
 
-  // 4. 샘플 매칭: 각 조건을 샘플 OCR 결과와 매칭
+  // 4. 샘플 매칭: 각 조건을 샘플 OCR 결과와 매칭 (fuzzy matching 적용)
   const sampleMatches = conditions.map(cond => {
     const matched = [];
     for (const ocr of sampleOcrResults) {
-      const text = ocr.text.toLowerCase();
-      const kw = cond.keyword.toLowerCase();
-      if (text.includes(kw)) {
+      const result = fuzzyMatch(ocr.text, cond.keyword);
+      if (result) {
         matched.push({
           page: ocr.page,
           confidence: ocr.confidence,
-          // 매칭된 키워드 주변 텍스트 스니펫
-          snippet: extractSnippet(ocr.text, cond.keyword, 50)
+          similarity: result.similarity,
+          matchedText: result.matchedText,
+          snippet: extractSnippetFuzzy(ocr.text, result.index, result.matchedText.length, 50)
         });
       }
     }
@@ -1262,6 +1333,107 @@ async function excelSamplePreview(pdfPath, excelPath, options = {}) {
 }
 
 /**
+ * Levenshtein 편집 거리 계산 (2-row DP)
+ */
+function levenshteinDistance(a, b) {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  let curr = new Array(b.length + 1);
+
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(
+        prev[j] + 1,
+        curr[j - 1] + 1,
+        prev[j - 1] + cost
+      );
+    }
+    [prev, curr] = [curr, prev];
+  }
+  return prev[b.length];
+}
+
+/**
+ * OCR 혼동 문자 정규화 (모양이 비슷한 문자를 통일)
+ * O/o → 0, l/I/| → 1
+ */
+function normalizeOCR(text) {
+  return text
+    .replace(/[Oo]/g, '0')
+    .replace(/[lI|]/g, '1')
+    .toLowerCase();
+}
+
+/**
+ * 유사 매칭 (fuzzy matching)
+ * 1단계: 정확한 substring 매칭
+ * 2단계: OCR 정규화 후 정확 매칭 (O→0, l→1 등)
+ * 3단계: 슬라이딩 윈도우 Levenshtein 비교 + 숫자열 검증
+ * @param {string} text - OCR 텍스트
+ * @param {string} keyword - 검색 키워드
+ * @param {number} threshold - 유사도 임계값 (0~1, 기본 0.7)
+ * @returns {{ matched: boolean, index: number, similarity: number, matchedText: string } | null}
+ */
+function fuzzyMatch(text, keyword, threshold = 0.7) {
+  const lowerText = text.toLowerCase();
+  const lowerKw = keyword.toLowerCase();
+
+  // 1단계: 정확한 substring 매칭
+  const exactIdx = lowerText.indexOf(lowerKw);
+  if (exactIdx !== -1) {
+    return { matched: true, index: exactIdx, similarity: 1.0, matchedText: text.substring(exactIdx, exactIdx + keyword.length) };
+  }
+
+  // 2단계: OCR 정규화 후 정확 매칭 (O→0, l→1 등 형태 혼동 보정)
+  const normText = normalizeOCR(text);
+  const normKw = normalizeOCR(keyword);
+  const normIdx = normText.indexOf(normKw);
+  if (normIdx !== -1) {
+    return { matched: true, index: normIdx, similarity: 0.95, matchedText: text.substring(normIdx, normIdx + keyword.length) };
+  }
+
+  // 3단계: 슬라이딩 윈도우 fuzzy 매칭
+  const kwLen = lowerKw.length;
+  if (kwLen <= 2) return null; // 너무 짧은 키워드는 fuzzy 스킵 (오탐 방지)
+
+  const minWin = Math.max(1, Math.floor(kwLen * 0.7));
+  const maxWin = Math.ceil(kwLen * 1.3);
+
+  let bestSimilarity = 0;
+  let bestIndex = -1;
+  let bestMatchedText = '';
+
+  for (let winSize = minWin; winSize <= maxWin; winSize++) {
+    for (let i = 0; i <= lowerText.length - winSize; i++) {
+      const window = lowerText.substring(i, i + winSize);
+      const dist = levenshteinDistance(lowerKw, window);
+      const similarity = 1 - dist / Math.max(kwLen, winSize);
+      if (similarity > bestSimilarity) {
+        bestSimilarity = similarity;
+        bestIndex = i;
+        bestMatchedText = text.substring(i, i + winSize);
+      }
+    }
+  }
+
+  if (bestSimilarity >= threshold) {
+    // 숫자열 검증: OCR 정규화 후 숫자 시퀀스가 다르면 다른 식별자로 판단
+    const kwDigits = normKw.replace(/[^0-9]/g, '');
+    const matchedDigits = normalizeOCR(bestMatchedText).replace(/[^0-9]/g, '');
+    if (kwDigits.length > 0 && matchedDigits.length > 0 && kwDigits !== matchedDigits) {
+      return null;
+    }
+    return { matched: true, index: bestIndex, similarity: bestSimilarity, matchedText: bestMatchedText };
+  }
+  return null;
+}
+
+/**
  * 텍스트에서 키워드 주변 스니펫을 추출
  */
 function extractSnippet(text, keyword, contextChars) {
@@ -1279,6 +1451,19 @@ function extractSnippet(text, keyword, contextChars) {
 }
 
 /**
+ * fuzzy 매칭 결과 기반 스니펫 추출
+ */
+function extractSnippetFuzzy(text, matchIndex, matchLength, contextChars) {
+  if (matchIndex === -1) return '';
+  const start = Math.max(0, matchIndex - contextChars);
+  const end = Math.min(text.length, matchIndex + matchLength + contextChars);
+  let snippet = text.substring(start, end).replace(/\n/g, ' ');
+  if (start > 0) snippet = '...' + snippet;
+  if (end < text.length) snippet = snippet + '...';
+  return snippet;
+}
+
+/**
  * 특정 페이지의 특정 영역만 OCR
  * @param {string} filePath - PDF 파일 경로
  * @param {number} pageNum - 페이지 번호 (1-indexed)
@@ -1288,7 +1473,7 @@ function extractSnippet(text, keyword, contextChars) {
  */
 async function ocrPageRegion(filePath, pageNum, region, lang = 'kor+eng') {
   // 1. 페이지를 이미지로 렌더링
-  let imageBuffer = await renderPageToImage(filePath, pageNum, 2.0);
+  let imageBuffer = await renderPageToImage(filePath, pageNum, 2.0, true);
 
   // 2. 이미지 크기 확인 후 영역 크롭
   const metadata = await sharp(imageBuffer).metadata();
@@ -1311,9 +1496,9 @@ async function ocrPageRegion(filePath, pageNum, region, lang = 'kor+eng') {
   }
 
   // 3. Sharp로 크롭 + 전처리
-  // OCR 최소 해상도 보장: 짧은 변이 300px 미만이면 확대
+  // OCR 최소 해상도 보장: 짧은 변이 600px 미만이면 확대 (Tesseract 권장 문자 높이 40px 보장)
   const minDim = Math.min(extractWidth, extractHeight);
-  const upscale = minDim < 300 ? Math.ceil(300 / minDim) : 1;
+  const upscale = minDim < 600 ? Math.ceil(600 / minDim) : 1;
 
   let pipeline = sharp(imageBuffer)
     .extract({ left: extractLeft, top: extractTop, width: extractWidth, height: extractHeight });
@@ -1324,14 +1509,21 @@ async function ocrPageRegion(filePath, pageNum, region, lang = 'kor+eng') {
     });
   }
 
-  imageBuffer = await pipeline
-    .grayscale()
-    .normalize()
-    .sharpen()
-    .toBuffer();
+  imageBuffer = await pipeline.toBuffer();
 
-  // 4. OCR 실행
+  // OCR 전용 전처리
+  imageBuffer = await preprocessForOCR(imageBuffer);
+
+  // 4. OCR 실행 (영역 크기에 따라 PSM 결정)
+  // 가로가 세로의 4배 이상이면 단일 라인(7), 아니면 단일 블록(6)
+  const aspectRatio = extractWidth / Math.max(extractHeight, 1);
+  const psm = aspectRatio >= 4 ? '7' : '6';
   const worker = await Tesseract.createWorker(lang);
+  await worker.setParameters({
+    tessedit_pageseg_mode: psm,
+    user_defined_dpi: '300',
+    preserve_interword_spaces: '1',
+  });
   const { data } = await worker.recognize(imageBuffer);
   await worker.terminate();
 
@@ -1410,17 +1602,18 @@ async function excelRegionPreview(pdfPath, excelData, region, options = {}) {
     }
   }
 
-  // 샘플 매칭
+  // 샘플 매칭 (fuzzy matching 적용)
   const sampleMatches = conditions.map(cond => {
     const matched = [];
     for (const ocr of sampleOcrResults) {
-      const text = ocr.text.toLowerCase();
-      const kw = cond.keyword.toLowerCase();
-      if (text.includes(kw)) {
+      const result = fuzzyMatch(ocr.text, cond.keyword);
+      if (result) {
         matched.push({
           page: ocr.page,
           confidence: ocr.confidence,
-          snippet: extractSnippet(ocr.text, cond.keyword, 50)
+          similarity: result.similarity,
+          matchedText: result.matchedText,
+          snippet: extractSnippetFuzzy(ocr.text, result.index, result.matchedText.length, 50)
         });
       }
     }
@@ -1524,16 +1717,15 @@ async function excelRegionExtract(pdfPath, excelData, region, options = {}) {
     }
   }
 
-  // 각 조건에 대해 매칭 및 페이지 수집
+  // 각 조건에 대해 매칭 및 페이지 수집 (fuzzy matching 적용)
   const extractionResults = [];
   const allExtractPages = new Set();
 
   for (const cond of conditions) {
     const matchedPages = [];
     for (const ocr of ocrResults) {
-      const text = ocr.text.toLowerCase();
-      const kw = cond.keyword.toLowerCase();
-      if (text.includes(kw)) {
+      const result = fuzzyMatch(ocr.text, cond.keyword);
+      if (result) {
         matchedPages.push(ocr.page);
       }
     }
