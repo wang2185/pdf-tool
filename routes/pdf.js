@@ -489,9 +489,8 @@ router.post('/excel-preview',
     { name: 'excel', maxCount: 1 }
   ]),
   async (req, res) => {
-    console.log('[excel-preview] 요청 수신, body:', req.body);
-    console.log('[excel-preview] files:', Object.keys(req.files || {}));
     try {
+      if (!req.files) return res.status(400).json({ error: '파일이 업로드되지 않았습니다.' });
       const pdfFile = req.files['pdf'] && req.files['pdf'][0];
       const excelFile = req.files['excel'] && req.files['excel'][0];
 
@@ -551,6 +550,7 @@ router.post('/excel-extract',
     if (req.socket) req.socket.setTimeout(0);
 
     try {
+      if (!req.files) return res.status(400).json({ error: '파일이 업로드되지 않았습니다.' });
       const pdfFile = req.files['pdf'] && req.files['pdf'][0];
       const excelFile = req.files['excel'] && req.files['excel'][0];
 
@@ -587,6 +587,7 @@ router.post('/excel-extract-start',
     { name: 'excel', maxCount: 1 }
   ]),
   (req, res) => {
+    if (!req.files) return res.status(400).json({ error: '파일이 업로드되지 않았습니다.' });
     const pdfFile = req.files['pdf'] && req.files['pdf'][0];
     const excelFile = req.files['excel'] && req.files['excel'][0];
 

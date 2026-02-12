@@ -47,6 +47,13 @@ process.on('unhandledRejection', (reason) => {
   console.error('Unhandled Rejection:', reason);
 });
 
+// 모든 에러를 JSON으로 반환 (HTML 에러 페이지 방지)
+app.use((err, req, res, next) => {
+  console.error('Express error:', err.message);
+  if (res.headersSent) return next(err);
+  res.status(err.status || 500).json({ error: err.message || '서버 내부 오류' });
+});
+
 const server = app.listen(PORT, () => {
   console.log(`PDF Tool 서버가 http://localhost:${PORT} 에서 실행 중입니다.`);
 });
