@@ -364,6 +364,135 @@ const API = {
   },
 
   /**
+   * 전체 영역 OCR + Excel 매칭 추출 (비동기, 진행률 지원)
+   * @param {string} fileId
+   * @param {object} excelData
+   * @param {object} region
+   * @param {object} options
+   * @param {Function} onProgress - ({ current, total, page, phase }) => void
+   * @returns {Promise<object>}
+   */
+  excelRegionExtractWithProgress(fileId, excelData, region, options = {}, onProgress = null) {
+    return new Promise(async (resolve, reject) => {
+      try {
+        // 1단계: 작업 시작 → jobId 반환
+        const startRes = await fetch('/api/pdf/excel-region-extract-start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fileId,
+            excelData,
+            region,
+            defaultCount: options.defaultCount || 1,
+            lang: options.lang || 'kor+eng',
+            outputMode: options.outputMode || 'zip'
+          })
+        });
+
+        if (!startRes.ok) {
+          const err = await startRes.json();
+          throw new Error(err.error || '추출 시작 실패');
+        }
+
+        const { jobId } = await startRes.json();
+
+        // 2단계: SSE로 진행률 수신
+        const eventSource = new EventSource(`/api/pdf/progress/${jobId}`);
+
+        eventSource.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+
+            if (data.type === 'progress' && onProgress) {
+              onProgress(data);
+            } else if (data.type === 'complete') {
+              eventSource.close();
+              resolve(data.result);
+            } else if (data.type === 'error') {
+              eventSource.close();
+              reject(new Error(data.error));
+            }
+          } catch (e) {
+            console.error('SSE 메시지 파싱 오류:', e);
+          }
+        };
+
+        eventSource.onerror = () => {
+          eventSource.close();
+          reject(new Error('진행률 연결이 끊어졌습니다.'));
+        };
+      } catch (err) {
+        reject(err);
+      }
+    });
+  },
+
+  /**
+   * Excel 조건부 OCR 추출 (비동기, 진행률 지원)
+   * @param {File} pdfFile
+   * @param {File} excelFile
+   * @param {object} options
+   * @param {Function} onProgress
+   * @returns {Promise<object>}
+   */
+  excelExtractWithProgress(pdfFile, excelFile, options = {}, onProgress = null) {
+    return new Promise(async (resolve, reject) => {
+      try {
+        // 1단계: 파일 업로드 + 작업 시작
+        const formData = new FormData();
+        formData.append('pdf', pdfFile);
+        formData.append('excel', excelFile);
+        if (options.keywordColumn) formData.append('keywordColumn', options.keywordColumn);
+        if (options.countColumn) formData.append('countColumn', options.countColumn);
+        if (options.filenameColumn) formData.append('filenameColumn', options.filenameColumn);
+        formData.append('defaultCount', String(options.defaultCount || 1));
+        formData.append('lang', options.lang || 'kor+eng');
+        formData.append('outputMode', options.outputMode || 'zip');
+
+        const startRes = await fetch('/api/pdf/excel-extract-start', {
+          method: 'POST',
+          body: formData
+        });
+
+        if (!startRes.ok) {
+          const err = await startRes.json();
+          throw new Error(err.error || '추출 시작 실패');
+        }
+
+        const { jobId } = await startRes.json();
+
+        // 2단계: SSE로 진행률 수신
+        const eventSource = new EventSource(`/api/pdf/progress/${jobId}`);
+
+        eventSource.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+
+            if (data.type === 'progress' && onProgress) {
+              onProgress(data);
+            } else if (data.type === 'complete') {
+              eventSource.close();
+              resolve(data.result);
+            } else if (data.type === 'error') {
+              eventSource.close();
+              reject(new Error(data.error));
+            }
+          } catch (e) {
+            console.error('SSE 메시지 파싱 오류:', e);
+          }
+        };
+
+        eventSource.onerror = () => {
+          eventSource.close();
+          reject(new Error('진행률 연결이 끊어졌습니다.'));
+        };
+      } catch (err) {
+        reject(err);
+      }
+    });
+  },
+
+  /**
    * 다운로드 URL 반환
    * @param {string} outputId
    * @returns {string}

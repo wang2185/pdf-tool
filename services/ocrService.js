@@ -543,7 +543,9 @@ async function extractEmbeddedImage(pdfPath, pageNum) {
  * @returns {Promise<Buffer>} PNG 이미지 버퍼
  */
 async function renderPageWithGhostscript(pdfPath, pageNum, dpi = 300) {
-  const gsPath = 'C:/Program Files/gs/gs10.05.0/bin/gswin64c.exe';
+  const gsPath = process.platform === 'win32'
+    ? 'C:/Program Files/gs/gs10.05.0/bin/gswin64c.exe'
+    : 'gs';
   const tmpFile = path.join(outputDir, `_gs_tmp_${Date.now()}_${pageNum}.png`);
 
   // Windows 경로를 forward slash로 변환 (GS 호환)
@@ -648,9 +650,10 @@ async function preprocessForOCR(imageBuffer) {
  * PDF의 모든 페이지를 OCR하여 텍스트 배열 반환
  * @param {string} filePath - PDF 파일 경로
  * @param {string} lang - 언어 ('kor+eng+jpn' 등)
+ * @param {Function} [onProgress] - 진행률 콜백 ({current, total, page, phase}) => void
  * @returns {Promise<Array<{page: number, text: string, confidence: number}>>}
  */
-async function ocrAllPages(filePath, lang = 'kor+eng') {
+async function ocrAllPages(filePath, lang = 'kor+eng', onProgress = null) {
   const pageCount = await getPageCount(filePath);
 
   const results = [];
@@ -665,6 +668,8 @@ async function ocrAllPages(filePath, lang = 'kor+eng') {
 
   for (let i = 1; i <= pageCount; i++) {
     try {
+      if (onProgress) onProgress({ current: i, total: pageCount, page: i, phase: 'ocr' });
+
       // pdfjs-dist로 페이지를 이미지로 렌더링 (OCR 모드: GS 300 DPI 우선)
       let imageBuffer = await renderPageToImage(filePath, i, 2.0, true);
 
@@ -984,7 +989,7 @@ async function ocrExtract(filePath, criteria) {
  * @param {string} [options.outputMode='zip'] - 'zip' (행별 개별 PDF → zip) | 'single' (하나의 PDF)
  * @returns {Promise<{outputId, filename, results: Array, ocrResults: Array}>}
  */
-async function excelConditionalExtract(pdfPath, excelPath, options = {}) {
+async function excelConditionalExtract(pdfPath, excelPath, options = {}, onProgress = null) {
   const XLSX = require('xlsx');
   const archiver = require('archiver');
 
@@ -1046,12 +1051,13 @@ async function excelConditionalExtract(pdfPath, excelPath, options = {}) {
   }
 
   // 3. PDF OCR
-  const ocrResults = await ocrAllPages(pdfPath, lang);
+  const ocrResults = await ocrAllPages(pdfPath, lang, onProgress);
   const pdfBytes = fs.readFileSync(pdfPath);
   const srcDoc = await PDFDocument.load(pdfBytes);
   const totalPages = srcDoc.getPageCount();
 
   // 4. 각 조건에 대해 매칭 및 페이지 수집 (fuzzy matching 적용)
+  if (onProgress) onProgress({ current: 0, total: conditions.length, page: 0, phase: 'matching' });
   const extractionResults = [];
   const allExtractPages = new Set();
 
@@ -1660,7 +1666,7 @@ async function excelRegionPreview(pdfPath, excelData, region, options = {}) {
  * @param {object} options
  * @returns {Promise<object>}
  */
-async function excelRegionExtract(pdfPath, excelData, region, options = {}) {
+async function excelRegionExtract(pdfPath, excelData, region, options = {}, onProgress = null) {
   const archiver = require('archiver');
 
   const {
@@ -1709,6 +1715,7 @@ async function excelRegionExtract(pdfPath, excelData, region, options = {}) {
   const ocrResults = [];
   for (let i = 1; i <= totalPages; i++) {
     try {
+      if (onProgress) onProgress({ current: i, total: totalPages, page: i, phase: 'ocr' });
       const result = await ocrPageRegion(pdfPath, i, region, lang);
       ocrResults.push({ page: i, text: result.text, confidence: result.confidence });
     } catch (pageErr) {
@@ -1718,6 +1725,7 @@ async function excelRegionExtract(pdfPath, excelData, region, options = {}) {
   }
 
   // 각 조건에 대해 매칭 및 페이지 수집 (fuzzy matching 적용)
+  if (onProgress) onProgress({ current: 0, total: conditions.length, page: 0, phase: 'matching' });
   const extractionResults = [];
   const allExtractPages = new Set();
 

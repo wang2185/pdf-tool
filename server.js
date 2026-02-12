@@ -47,6 +47,11 @@ process.on('unhandledRejection', (reason) => {
   console.error('Unhandled Rejection:', reason);
 });
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`PDF Tool 서버가 http://localhost:${PORT} 에서 실행 중입니다.`);
 });
+
+// 대용량 PDF OCR 작업을 위한 서버 타임아웃 비활성화
+server.timeout = 0;
+server.keepAliveTimeout = 0;
+server.headersTimeout = 0;

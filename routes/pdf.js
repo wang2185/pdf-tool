@@ -11,6 +11,111 @@ const router = express.Router();
 const uploadsDir = path.join(__dirname, '..', 'uploads');
 const outputDir = path.join(__dirname, '..', 'output');
 
+// === 작업 진행률 추적 시스템 ===
+const jobs = new Map(); // jobId → { status, progress, result, error, listeners }
+
+function createJob() {
+  const jobId = uuidv4();
+  jobs.set(jobId, {
+    status: 'running',    // 'running' | 'completed' | 'error'
+    progress: { current: 0, total: 0, page: 0, phase: 'init' },
+    result: null,
+    error: null,
+    listeners: new Set()  // SSE response 객체들
+  });
+  return jobId;
+}
+
+function updateJobProgress(jobId, progress) {
+  const job = jobs.get(jobId);
+  if (!job) return;
+  job.progress = progress;
+  // 모든 SSE 리스너에게 전송
+  for (const res of job.listeners) {
+    try {
+      res.write(`data: ${JSON.stringify({ type: 'progress', ...progress })}\n\n`);
+    } catch { /* listener disconnected */ }
+  }
+}
+
+function completeJob(jobId, result) {
+  const job = jobs.get(jobId);
+  if (!job) return;
+  job.status = 'completed';
+  job.result = result;
+  for (const res of job.listeners) {
+    try {
+      res.write(`data: ${JSON.stringify({ type: 'complete', result })}\n\n`);
+      res.end();
+    } catch { /* listener disconnected */ }
+  }
+  job.listeners.clear();
+  // 10분 후 정리
+  setTimeout(() => jobs.delete(jobId), 10 * 60 * 1000);
+}
+
+function failJob(jobId, error) {
+  const job = jobs.get(jobId);
+  if (!job) return;
+  job.status = 'error';
+  job.error = error;
+  for (const res of job.listeners) {
+    try {
+      res.write(`data: ${JSON.stringify({ type: 'error', error })}\n\n`);
+      res.end();
+    } catch { /* listener disconnected */ }
+  }
+  job.listeners.clear();
+  setTimeout(() => jobs.delete(jobId), 5 * 60 * 1000);
+}
+
+// SSE 진행률 스트리밍 엔드포인트
+router.get('/progress/:jobId', (req, res) => {
+  const jobId = req.params.jobId;
+  const job = jobs.get(jobId);
+
+  if (!job) {
+    return res.status(404).json({ error: '작업을 찾을 수 없습니다.' });
+  }
+
+  // SSE 헤더 설정
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+
+  // 타임아웃 비활성화
+  req.setTimeout(0);
+  res.setTimeout(0);
+  if (req.socket) req.socket.setTimeout(0);
+
+  res.flushHeaders();
+
+  // 이미 완료된 작업
+  if (job.status === 'completed') {
+    res.write(`data: ${JSON.stringify({ type: 'complete', result: job.result })}\n\n`);
+    res.end();
+    return;
+  }
+
+  if (job.status === 'error') {
+    res.write(`data: ${JSON.stringify({ type: 'error', error: job.error })}\n\n`);
+    res.end();
+    return;
+  }
+
+  // 현재 진행률 즉시 전송
+  res.write(`data: ${JSON.stringify({ type: 'progress', ...job.progress })}\n\n`);
+
+  // 리스너 등록
+  job.listeners.add(res);
+
+  // 연결 종료 시 정리
+  req.on('close', () => {
+    job.listeners.delete(res);
+  });
+});
+
 // Multer 설정
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, uploadsDir),
@@ -171,6 +276,11 @@ router.post('/reorder', async (req, res) => {
 
 // POST /api/pdf/ocr-extract - OCR 기반 페이지 추출
 router.post('/ocr-extract', async (req, res) => {
+  // 타임아웃 비활성화 (대용량 PDF OCR용)
+  req.setTimeout(0);
+  res.setTimeout(0);
+  if (req.socket) req.socket.setTimeout(0);
+
   try {
     const { fileId, keyword, matchMode, logicMode, useRegex, caseSensitive, lang } = req.body;
     const filePath = path.join(uploadsDir, fileId + '.pdf');
@@ -274,8 +384,13 @@ router.post('/excel-region-preview', async (req, res) => {
   }
 });
 
-// POST /api/pdf/excel-region-extract - 전체 영역 OCR + Excel 매칭 추출
+// POST /api/pdf/excel-region-extract - 전체 영역 OCR + Excel 매칭 추출 (기존 동기)
 router.post('/excel-region-extract', async (req, res) => {
+  // 타임아웃 비활성화 (대용량 PDF OCR용)
+  req.setTimeout(0);
+  res.setTimeout(0);
+  if (req.socket) req.socket.setTimeout(0);
+
   try {
     const { fileId, excelData, region, defaultCount, lang, outputMode } = req.body;
     const filePath = path.join(uploadsDir, fileId + '.pdf');
@@ -308,6 +423,46 @@ router.post('/excel-region-extract', async (req, res) => {
     console.error('Excel Region Extract error:', err);
     res.status(500).json({ error: 'Excel 영역 추출 오류: ' + err.message });
   }
+});
+
+// POST /api/pdf/excel-region-extract-start - 비동기 작업 시작 (진행률 지원)
+router.post('/excel-region-extract-start', (req, res) => {
+  const { fileId, excelData, region, defaultCount, lang, outputMode } = req.body;
+  const filePath = path.join(uploadsDir, fileId + '.pdf');
+
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).json({ error: '파일을 찾을 수 없습니다.' });
+  }
+
+  if (!excelData || !excelData.rows || excelData.rows.length === 0) {
+    return res.status(400).json({ error: 'Excel 데이터가 비어있습니다.' });
+  }
+
+  if (!region) {
+    return res.status(400).json({ error: '영역(region)을 지정해주세요.' });
+  }
+
+  const jobId = createJob();
+
+  // 비동기로 작업 시작 (응답은 즉시 반환)
+  ocrService.excelRegionExtract(
+    filePath,
+    excelData,
+    region,
+    {
+      defaultCount: parseInt(defaultCount) || 1,
+      lang: lang || 'kor+eng',
+      outputMode: outputMode || 'zip'
+    },
+    (progress) => updateJobProgress(jobId, progress)
+  ).then(result => {
+    completeJob(jobId, result);
+  }).catch(err => {
+    console.error('Excel Region Extract (async) error:', err);
+    failJob(jobId, 'Excel 영역 추출 오류: ' + err.message);
+  });
+
+  res.json({ jobId });
 });
 
 // POST /api/pdf/excel-preview - Excel 조건부 추출 샘플 미리보기
@@ -390,6 +545,11 @@ router.post('/excel-extract',
     { name: 'excel', maxCount: 1 }
   ]),
   async (req, res) => {
+    // 타임아웃 비활성화
+    req.setTimeout(0);
+    res.setTimeout(0);
+    if (req.socket) req.socket.setTimeout(0);
+
     try {
       const pdfFile = req.files['pdf'] && req.files['pdf'][0];
       const excelFile = req.files['excel'] && req.files['excel'][0];
@@ -417,6 +577,46 @@ router.post('/excel-extract',
       console.error('Excel Extract error:', err);
       res.status(500).json({ error: 'Excel 조건부 추출 중 오류: ' + err.message });
     }
+  }
+);
+
+// POST /api/pdf/excel-extract-start - 비동기 Excel 추출 (진행률 지원)
+router.post('/excel-extract-start',
+  excelUpload.fields([
+    { name: 'pdf', maxCount: 1 },
+    { name: 'excel', maxCount: 1 }
+  ]),
+  (req, res) => {
+    const pdfFile = req.files['pdf'] && req.files['pdf'][0];
+    const excelFile = req.files['excel'] && req.files['excel'][0];
+
+    if (!pdfFile) return res.status(400).json({ error: 'PDF 파일을 업로드해주세요.' });
+    if (!excelFile) return res.status(400).json({ error: 'Excel 파일을 업로드해주세요.' });
+
+    const { keywordColumn, countColumn, filenameColumn, defaultCount, lang, outputMode } = req.body;
+
+    const jobId = createJob();
+
+    ocrService.excelConditionalExtract(
+      pdfFile.path,
+      excelFile.path,
+      {
+        keywordColumn: keywordColumn || undefined,
+        countColumn: countColumn || undefined,
+        filenameColumn: filenameColumn || undefined,
+        defaultCount: parseInt(defaultCount) || 1,
+        lang: lang || 'kor+eng',
+        outputMode: outputMode || 'zip'
+      },
+      (progress) => updateJobProgress(jobId, progress)
+    ).then(result => {
+      completeJob(jobId, result);
+    }).catch(err => {
+      console.error('Excel Extract (async) error:', err);
+      failJob(jobId, 'Excel 조건부 추출 중 오류: ' + err.message);
+    });
+
+    res.json({ jobId });
   }
 );
 

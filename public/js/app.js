@@ -1058,7 +1058,7 @@ document.addEventListener('DOMContentLoaded', () => {
     showExcelStep('C');
   });
 
-  // Excel 조건 추출 실행
+  // Excel 조건 추출 실행 (진행률 표시 지원)
   async function executeExcelExtract() {
     if (!state.excelData) {
       alert('Excel 데이터가 없습니다.');
@@ -1071,7 +1071,22 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    showLoading('전체 페이지 OCR 및 추출 중...');
+    showLoading('OCR 준비 중...', true);
+    updateProgress(0, 0, 1); // 초기 상태
+
+    // 진행률 콜백
+    const onProgress = (data) => {
+      if (data.phase === 'ocr') {
+        const percent = Math.round((data.current / data.total) * 100);
+        progressFill.style.width = percent + '%';
+        progressText.textContent = `${data.current} / ${data.total} 페이지 OCR 완료 (${percent}%)`;
+        loadingText.textContent = `OCR 진행 중... (${data.current}/${data.total} 페이지)`;
+      } else if (data.phase === 'matching') {
+        progressFill.style.width = '100%';
+        progressText.textContent = 'Excel 키워드 매칭 중...';
+        loadingText.textContent = 'Excel 키워드 매칭 및 PDF 추출 중...';
+      }
+    };
 
     try {
       const defaultCount = parseInt(document.getElementById('excel-default-count').value) || 1;
@@ -1089,27 +1104,28 @@ document.addEventListener('DOMContentLoaded', () => {
 
       let result;
       if (region) {
-        // 영역 OCR 사용
-        result = await API.excelRegionExtract(
+        // 영역 OCR 사용 (진행률 지원)
+        result = await API.excelRegionExtractWithProgress(
           state.activeFileId,
           excelDataPayload,
           region,
-          { defaultCount, lang, outputMode }
+          { defaultCount, lang, outputMode },
+          onProgress
         );
       } else {
-        // 전체 페이지 OCR (기존 방식)
+        // 전체 페이지 OCR (진행률 지원)
         const pdfUrl = API.getFileUrl(file.fileId);
         const pdfBlob = await fetch(pdfUrl).then(r => r.blob());
         const pdfFile = new File([pdfBlob], file.originalName || 'input.pdf', { type: 'application/pdf' });
 
-        result = await API.excelExtract(pdfFile, state.excelFile, {
+        result = await API.excelExtractWithProgress(pdfFile, state.excelFile, {
           keywordColumn: excelDataPayload.keywordColumn,
           countColumn: excelDataPayload.countColumn || undefined,
           filenameColumn: excelDataPayload.filenameColumn || undefined,
           defaultCount,
           lang,
           outputMode
-        });
+        }, onProgress);
       }
 
       hideLoading();
