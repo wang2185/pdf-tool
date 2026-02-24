@@ -142,6 +142,7 @@ document.addEventListener('DOMContentLoaded', () => {
       extract: '추출 - 원하는 페이지 선택',
       rotate: '회전 - 페이지 회전',
       reorder: '재정렬 - 페이지 순서 변경',
+      compress: '압축 - PDF 파일 크기 줄이기',
       'ocr-extract': 'OCR 추출 - 텍스트 조건으로 추출',
       'excel-extract': 'Excel 조건 추출 - Excel 행 기준 OCR 추출'
     };
@@ -172,17 +173,19 @@ document.addEventListener('DOMContentLoaded', () => {
     showLoading();
 
     try {
-      const url = API.getFileUrl(file.fileId);
-      const options = {
-        selectable: action === 'extract',
-        rotatable: action === 'rotate',
-        draggable: action === 'reorder'
-      };
+      if (action !== 'compress') {
+        const url = API.getFileUrl(file.fileId);
+        const options = {
+          selectable: action === 'extract',
+          rotatable: action === 'rotate',
+          draggable: action === 'reorder'
+        };
 
-      state.pageCount = await PdfPreview.renderThumbnails(url, pageThumbnails, options);
+        state.pageCount = await PdfPreview.renderThumbnails(url, pageThumbnails, options);
 
-      if (action === 'reorder') {
-        DragDrop.initPageReorder(pageThumbnails);
+        if (action === 'reorder') {
+          DragDrop.initPageReorder(pageThumbnails);
+        }
       }
 
       if (action === 'split') {
@@ -285,6 +288,53 @@ document.addEventListener('DOMContentLoaded', () => {
             modeSelect.value === 'line_number' ? 'flex' : 'none';
           document.getElementById('split-regex-row').style.display =
             modeSelect.value === 'regex' ? 'flex' : 'none';
+        });
+      }
+
+      if (action === 'compress') {
+        pageThumbnails.style.display = 'none';
+        actionControls.innerHTML = `
+          <div class="ocr-controls" style="padding:1rem;">
+            <p style="text-align:center;color:var(--text-secondary);margin-bottom:1rem;">
+              원본 파일 크기: <strong id="compress-original-size"></strong>
+            </p>
+            <div class="ocr-form-row" style="justify-content:center;">
+              <div class="ocr-form-group">
+                <label for="compress-mode">압축 방식:</label>
+                <select id="compress-mode">
+                  <option value="lossless">무손실 (품질 유지, 스트림 재압축)</option>
+                  <option value="lossy">손실 허용 (이미지 다운샘플링)</option>
+                </select>
+              </div>
+            </div>
+            <div id="compress-lossy-options" class="ocr-form-row" style="justify-content:center;display:none;">
+              <div class="ocr-form-group">
+                <label for="compress-quality">손실 압축 품질:</label>
+                <select id="compress-quality">
+                  <option value="prepress">인쇄소 납품용 (300dpi, 최고 품질)</option>
+                  <option value="printer">인쇄용 (300dpi, 고품질)</option>
+                  <option value="ebook" selected>전자책/공유용 (150dpi)</option>
+                  <option value="screen">화면용 (72dpi, 최소 크기)</option>
+                </select>
+              </div>
+            </div>
+            <p id="compress-mode-desc" style="text-align:center;color:var(--text-secondary);font-size:0.85rem;margin-top:0.5rem;">
+              이미지 해상도와 품질을 유지하면서 스트림 재압축, 중복 객체 제거로 용량을 줄입니다.
+            </p>
+          </div>`;
+
+        const file = state.uploadedFiles[0];
+        document.getElementById('compress-original-size').textContent = formatSize(file.size);
+
+        const modeSelect = document.getElementById('compress-mode');
+        const lossyOpts = document.getElementById('compress-lossy-options');
+        const modeDesc = document.getElementById('compress-mode-desc');
+        modeSelect.addEventListener('change', () => {
+          const isLossy = modeSelect.value === 'lossy';
+          lossyOpts.style.display = isLossy ? 'flex' : 'none';
+          modeDesc.textContent = isLossy
+            ? '이미지를 지정 DPI로 다운샘플링합니다. 파일 크기가 크게 줄지만 이미지 품질이 저하될 수 있습니다.'
+            : '이미지 해상도와 품질을 유지하면서 스트림 재압축, 중복 객체 제거로 용량을 줄입니다.';
         });
       }
 
@@ -1266,6 +1316,19 @@ document.addEventListener('DOMContentLoaded', () => {
           const order = DragDrop.getPageOrder(pageThumbnails);
           result = await API.reorder(state.activeFileId, order);
           showResult(result.outputId, result.filename, '페이지 순서가 변경되었습니다.');
+          break;
+        }
+
+        case 'compress': {
+          const mode = document.getElementById('compress-mode').value;
+          const quality = document.getElementById('compress-quality').value;
+          result = await API.compress(state.activeFileId, mode, quality);
+          const origStr = formatSize(result.originalSize);
+          const compStr = formatSize(result.compressedSize);
+          const ratio = ((1 - result.compressedSize / result.originalSize) * 100).toFixed(1);
+          const modeLabel = mode === 'lossless' ? '무손실' : '손실';
+          showResult(result.outputId, result.filename,
+            `${modeLabel} 압축 완료: ${origStr} → ${compStr} (${ratio}% 감소)`);
           break;
         }
       }

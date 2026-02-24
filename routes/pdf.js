@@ -621,6 +621,24 @@ router.post('/excel-extract-start',
   }
 );
 
+// POST /api/pdf/compress
+router.post('/compress', async (req, res) => {
+  try {
+    const { fileId, mode, quality } = req.body;
+    const filePath = path.join(uploadsDir, fileId + '.pdf');
+
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: '파일을 찾을 수 없습니다.' });
+    }
+
+    const result = await pdfService.compress(filePath, mode || 'lossless', quality || 'ebook');
+    res.json(result);
+  } catch (err) {
+    console.error('Compress error:', err);
+    res.status(500).json({ error: '압축 중 오류가 발생했습니다: ' + err.message });
+  }
+});
+
 // GET /api/pdf/download/:outputId
 router.get('/download/:outputId', (req, res) => {
   const outputId = req.params.outputId;

@@ -493,6 +493,28 @@ const API = {
   },
 
   /**
+   * PDF 압축
+   * @param {string} fileId
+   * @param {string} mode - 'lossless' | 'lossy'
+   * @param {string} quality - lossy 전용: 'screen' | 'ebook' | 'printer' | 'prepress'
+   * @returns {Promise<{outputId: string, filename: string, originalSize: number, compressedSize: number}>}
+   */
+  async compress(fileId, mode, quality) {
+    const res = await fetch('/api/pdf/compress', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileId, mode, quality })
+    });
+
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || '압축 실패');
+    }
+
+    return res.json();
+  },
+
+  /**
    * 다운로드 URL 반환
    * @param {string} outputId
    * @returns {string}
